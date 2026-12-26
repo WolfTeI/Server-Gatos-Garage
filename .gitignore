@@ -1,0 +1,10 @@
+/target
+.env
+.env.*
+!.env.example
+/storage/*
+!/storage/receipts/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+*.zip
