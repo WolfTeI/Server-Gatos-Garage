@@ -1,6 +1,8 @@
 mod auth;
 mod config;
+pub mod domain;
 mod error;
+pub mod models;
 mod modules;
 mod state;
 
@@ -56,11 +58,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&cfg.database_url)
         .await?;
 
-    // Ejecuta automáticamente la migración inicial idempotente
     sqlx::raw_sql(include_str!("../migrations/0001_init_ecosystem.sql"))
         .execute(&pool)
         .await?;
-    tracing::info!("Esquema PostgreSQL verificado (Auth + RBAC + BHPH).");
+    tracing::info!("Esquema PostgreSQL verificado (Auth + RBAC + BHPH completo).");
 
     let allowed_origins: Vec<HeaderValue> = cfg
         .cors_allowed_origins
@@ -70,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cors = CorsLayer::new()
         .allow_origin(allowed_origins)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS])
         .allow_headers([
             axum::http::header::AUTHORIZATION,
             axum::http::header::CONTENT_TYPE,
