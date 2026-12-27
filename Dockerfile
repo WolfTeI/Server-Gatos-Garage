@@ -5,7 +5,8 @@
 FROM rust:1.85-bookworm AS builder
 
 WORKDIR /app
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
+COPY vendor ./vendor
 COPY src ./src
 COPY migrations ./migrations
 
@@ -18,8 +19,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 10001 appuser
 
-WORKDIR /srv/gatos-garage
-RUN mkdir -p /srv/gatos-garage/storage/receipts && chown -R appuser:appuser /srv/gatos-garage
+WORKDIR /app
+RUN mkdir -p /app/storage/receipts && chown -R appuser:appuser /app
 
 COPY --from=builder /app/target/release/server-gatos-garage /usr/local/bin/server-gatos-garage
 
