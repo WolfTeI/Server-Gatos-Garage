@@ -2,7 +2,7 @@
 # Dockerfile Multi-Stage — Server Gatos Garage (WolfTeI)
 # Imagen final mínima y endurecida sin toolchain de compilación (OWASP / ISO)
 # ============================================================================
-FROM rust:1.85-bookworm AS builder
+FROM rust:1-bookworm AS builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
