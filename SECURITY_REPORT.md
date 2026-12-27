@@ -26,7 +26,7 @@
 | `POST /api/v1/auth/login` | Público | Verifica Argon2id en tiempo constante, emite JWT de corta duración y registra evento en `security_audit_logs` sin PII. |
 | `GET /api/v1/auth/me` | Autenticado (cualquier rol activo) | Extractor `AuthUser` valida firma, expiración del JWT y vigencia del usuario en DB. |
 | `POST /api/v1/auth/change-password` | Autenticado | Valida contraseña actual y re-hashea con Argon2id. |
-| `GET/POST/PATCH/DELETE /api/v1/auth/users` | Exclusivo `admin` | Gestión RBAC de usuarios (`admin`, `operator`, `accountant`). |
+| `GET/POST/PATCH/DELETE /api/v1/auth/users` | Exclusivo `admin` + `is_tech` | Gestión RBAC de usuarios (`admin`, `operator`, `accountant`); valida `require_tech_admin()` y marca `must_change_password = TRUE` en altas/reseteos. |
 | `GET /api/v1/bhph/deals` (+ detalle, métricas) | Autenticado (`admin`, `operator`, `accountant`) | Extractor `AuthUser` + consulta parametrizada en PostgreSQL (enriquecimiento sin N+1). |
 | `POST /api/v1/bhph/deals/*` (import, audit, calibrate, pup, arrangements, insurance) | Escritura (`admin`, `operator`) | Valida `require_write()` (`403` a `accountant`) + transacciones ACID. |
 | `POST /api/v1/bhph/lifecycle/*` (repo, paid-off, charged-off, cancelled, reactivate) | Escritura (`admin`, `operator`) | Valida `require_write()` + registro de eventos de ciclo de vida. |

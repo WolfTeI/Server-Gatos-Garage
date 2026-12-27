@@ -58,6 +58,8 @@ pub struct JwtClaims {
     pub sub: Uuid,
     pub username: String,
     pub role: UserRole,
+    #[serde(default)]
+    pub is_tech: bool,
     pub exp: usize,
     pub iat: usize,
 }
@@ -98,6 +100,15 @@ pub fn require_write(claims: &JwtClaims) -> Result<(), ApiError> {
     }
 }
 
+/// Exige que el usuario sea `admin` y además tenga la flag de Técnico (`is_tech = true`).
+pub fn require_tech_admin(claims: &JwtClaims) -> Result<(), ApiError> {
+    if claims.role.is_admin() && claims.is_tech {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
 pub fn hash_password(plain: &str) -> Result<String, ApiError> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -130,6 +141,8 @@ pub struct CreateUserRequest {
     pub full_name: String,
     pub password: String,
     pub role: UserRole,
+    #[serde(default)]
+    pub is_tech: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +150,7 @@ pub struct UpdateUserRequest {
     pub full_name: Option<String>,
     pub role: Option<UserRole>,
     pub is_active: Option<bool>,
+    pub is_tech: Option<bool>,
     pub new_password: Option<String>,
 }
 
@@ -160,6 +174,8 @@ pub struct UserProfileDto {
     pub full_name: String,
     pub role: UserRole,
     pub is_active: bool,
+    pub is_tech: bool,
+    pub must_change_password: bool,
     pub last_login_at: Option<DateTime<Utc>>,
 }
 
@@ -193,13 +209,16 @@ async fn bootstrap_first_admin(
     let password_hash = hash_password(&req.password)?;
     let username = req.username.trim().to_lowercase();
 
-    sqlx::query("INSERT INTO users (id, username, full_name, password_hash, role) VALUES ($1, $2, $3, $4, 'admin')")
-        .bind(id)
-        .bind(&username)
-        .bind(req.full_name.trim())
-        .bind(&password_hash)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO users (id, username, full_name, password_hash, role, is_tech, must_change_password)
+         VALUES ($1, $2, $3, $4, 'admin', TRUE, FALSE)",
+    )
+    .bind(id)
+    .bind(&username)
+    .bind(req.full_name.trim())
+    .bind(&password_hash)
+    .execute(&state.db)
+    .await?;
 
     Ok(Json(UserProfileDto {
         id,
@@ -207,6 +226,8 @@ async fn bootstrap_first_admin(
         full_name: req.full_name.trim().to_string(),
         role: UserRole::Admin,
         is_active: true,
+        is_tech: true,
+        must_change_password: false,
         last_login_at: None,
     }))
 }
@@ -216,14 +237,15 @@ async fn login(
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
     let username = req.username.trim().to_lowercase();
-    let row: Option<(Uuid, String, String, String, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT id, username, full_name, password_hash, role, is_active, last_login_at FROM users WHERE username = $1",
+    let row: Option<(Uuid, String, String, String, String, bool, bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, username, full_name, password_hash, role, is_active, is_tech, must_change_password, last_login_at
+         FROM users WHERE username = $1",
     )
     .bind(&username)
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((id, uname, full_name, pwd_hash, role_raw, is_active, last_login_at)) = row else {
+    let Some((id, uname, full_name, pwd_hash, role_raw, is_active, is_tech, must_change_password, last_login_at)) = row else {
         return Err(ApiError::Unauthorized);
     };
     if !is_active || !verify_password(&req.password, &pwd_hash) {
@@ -243,6 +265,7 @@ async fn login(
         sub: id,
         username: uname.clone(),
         role,
+        is_tech,
         iat: now.timestamp() as usize,
         exp: (now + exp_duration).timestamp() as usize,
     };
@@ -263,20 +286,23 @@ async fn login(
             full_name,
             role,
             is_active,
+            is_tech,
+            must_change_password,
             last_login_at,
         },
     }))
 }
 
 async fn me(State(state): State<AppState>, AuthUser(claims): AuthUser) -> Result<Json<UserProfileDto>, ApiError> {
-    let row: Option<(Uuid, String, String, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT id, username, full_name, role, is_active, last_login_at FROM users WHERE id = $1 AND is_active = TRUE",
+    let row: Option<(Uuid, String, String, String, bool, bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, username, full_name, role, is_active, is_tech, must_change_password, last_login_at
+         FROM users WHERE id = $1 AND is_active = TRUE",
     )
     .bind(claims.sub)
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((id, username, full_name, role_raw, is_active, last_login_at)) = row else {
+    let Some((id, username, full_name, role_raw, is_active, is_tech, must_change_password, last_login_at)) = row else {
         return Err(ApiError::Unauthorized);
     };
 
@@ -286,6 +312,8 @@ async fn me(State(state): State<AppState>, AuthUser(claims): AuthUser) -> Result
         full_name,
         role: UserRole::from_db(&role_raw),
         is_active,
+        is_tech,
+        must_change_password,
         last_login_at,
     }))
 }
@@ -307,7 +335,7 @@ async fn change_own_password(
         return Err(ApiError::BadRequest("La contraseña actual es incorrecta.".to_string()));
     }
     let new_hash = hash_password(&req.new_password)?;
-    sqlx::query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2")
+    sqlx::query("UPDATE users SET password_hash = $1, must_change_password = FALSE, updated_at = NOW() WHERE id = $2")
         .bind(new_hash)
         .bind(claims.sub)
         .execute(&state.db)
@@ -319,23 +347,24 @@ async fn list_users(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
 ) -> Result<Json<Vec<UserProfileDto>>, ApiError> {
-    if !claims.role.is_admin() {
-        return Err(ApiError::Forbidden);
-    }
-    let rows: Vec<(Uuid, String, String, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT id, username, full_name, role, is_active, last_login_at FROM users ORDER BY created_at ASC",
+    require_tech_admin(&claims)?;
+    let rows: Vec<(Uuid, String, String, String, bool, bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, username, full_name, role, is_active, is_tech, must_change_password, last_login_at
+         FROM users ORDER BY created_at ASC",
     )
     .fetch_all(&state.db)
     .await?;
 
     Ok(Json(
         rows.into_iter()
-            .map(|(id, username, full_name, role_raw, is_active, last_login_at)| UserProfileDto {
+            .map(|(id, username, full_name, role_raw, is_active, is_tech, must_change_password, last_login_at)| UserProfileDto {
                 id,
                 username,
                 full_name,
                 role: UserRole::from_db(&role_raw),
                 is_active,
+                is_tech,
+                must_change_password,
                 last_login_at,
             })
             .collect(),
@@ -347,9 +376,7 @@ async fn create_user(
     AuthUser(claims): AuthUser,
     Json(req): Json<CreateUserRequest>,
 ) -> Result<Json<UserProfileDto>, ApiError> {
-    if !claims.role.is_admin() {
-        return Err(ApiError::Forbidden);
-    }
+    require_tech_admin(&claims)?;
     if req.username.trim().len() < 3 || req.password.len() < 8 {
         return Err(ApiError::BadRequest(
             "El usuario requiere mínimo 3 caracteres y la contraseña mínimo 8.".to_string(),
@@ -359,15 +386,19 @@ async fn create_user(
     let username = req.username.trim().to_lowercase();
     let pwd_hash = hash_password(&req.password)?;
 
-    sqlx::query("INSERT INTO users (id, username, full_name, password_hash, role) VALUES ($1, $2, $3, $4, $5)")
-        .bind(id)
-        .bind(&username)
-        .bind(req.full_name.trim())
-        .bind(&pwd_hash)
-        .bind(req.role.as_str())
-        .execute(&state.db)
-        .await
-        .map_err(|_| ApiError::BadRequest("Ese nombre de usuario ya existe.".to_string()))?;
+    sqlx::query(
+        "INSERT INTO users (id, username, full_name, password_hash, role, is_tech, must_change_password)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
+    )
+    .bind(id)
+    .bind(&username)
+    .bind(req.full_name.trim())
+    .bind(&pwd_hash)
+    .bind(req.role.as_str())
+    .bind(req.is_tech)
+    .execute(&state.db)
+    .await
+    .map_err(|_| ApiError::BadRequest("Ese nombre de usuario ya existe.".to_string()))?;
 
     Ok(Json(UserProfileDto {
         id,
@@ -375,6 +406,8 @@ async fn create_user(
         full_name: req.full_name.trim().to_string(),
         role: req.role,
         is_active: true,
+        is_tech: req.is_tech,
+        must_change_password: true,
         last_login_at: None,
     }))
 }
@@ -385,9 +418,7 @@ async fn update_user(
     Path(target_id): Path<Uuid>,
     Json(req): Json<UpdateUserRequest>,
 ) -> Result<Json<UserProfileDto>, ApiError> {
-    if !claims.role.is_admin() {
-        return Err(ApiError::Forbidden);
-    }
+    require_tech_admin(&claims)?;
     if let Some(ref name) = req.full_name {
         sqlx::query("UPDATE users SET full_name = $1, updated_at = NOW() WHERE id = $2")
             .bind(name.trim())
@@ -398,6 +429,16 @@ async fn update_user(
     if let Some(role) = req.role {
         sqlx::query("UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2")
             .bind(role.as_str())
+            .bind(target_id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(is_tech) = req.is_tech {
+        if target_id == claims.sub && !is_tech {
+            return Err(ApiError::BadRequest("No podés quitarte tu propio permiso de técnico.".to_string()));
+        }
+        sqlx::query("UPDATE users SET is_tech = $1, updated_at = NOW() WHERE id = $2")
+            .bind(is_tech)
             .bind(target_id)
             .execute(&state.db)
             .await?;
@@ -417,21 +458,22 @@ async fn update_user(
             return Err(ApiError::BadRequest("La contraseña debe tener al menos 8 caracteres.".to_string()));
         }
         let h = hash_password(pwd)?;
-        sqlx::query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2")
+        sqlx::query("UPDATE users SET password_hash = $1, must_change_password = TRUE, updated_at = NOW() WHERE id = $2")
             .bind(h)
             .bind(target_id)
             .execute(&state.db)
             .await?;
     }
 
-    let row: Option<(Uuid, String, String, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT id, username, full_name, role, is_active, last_login_at FROM users WHERE id = $1",
+    let row: Option<(Uuid, String, String, String, bool, bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, username, full_name, role, is_active, is_tech, must_change_password, last_login_at
+         FROM users WHERE id = $1",
     )
     .bind(target_id)
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((id, username, full_name, role_raw, is_active, last_login_at)) = row else {
+    let Some((id, username, full_name, role_raw, is_active, is_tech, must_change_password, last_login_at)) = row else {
         return Err(ApiError::NotFound("Usuario no encontrado.".to_string()));
     };
 
@@ -441,6 +483,8 @@ async fn update_user(
         full_name,
         role: UserRole::from_db(&role_raw),
         is_active,
+        is_tech,
+        must_change_password,
         last_login_at,
     }))
 }
