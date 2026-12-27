@@ -1,22 +1,82 @@
-# Infraestructura Docker para desarrollo local y despliegue en VPS Linux (WolfTeI)
+# Infraestructura Docker endurecida para VPS Linux (WolfTeI)
+# Defensa en profundidad: Postgres, API Rust y PWA corren aislados del host
+# con red interna privada, cap_drop: ALL, no-new-privileges y filesystem read-only.
 services:
   postgres:
     image: postgres:16-alpine
     container_name: gatos_garage_postgres
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-gatos_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cambiar_en_produccion}
       POSTGRES_DB: ${POSTGRES_DB:-gatos_garage_db}
+    # Solo accesible desde el host para backups/mantenimiento; nunca expuesto a internet
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - pg_gatos_data:/var/lib/postgresql/data
+    networks:
+      - gatos_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gatos_user} -d ${POSTGRES_DB:-gatos_garage_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gatos_garage_api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    env_file:
+      - .env
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MEDIA_STORAGE_DIR: /app/storage/receipts
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./storage/receipts:/app/storage/receipts
+    networks:
+      - gatos_net
+
+  pwa:
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    container_name: gatos_garage_pwa
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+      - /var/cache/nginx:noexec,nosuid,size=32m
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - /srv/gatos-garage/pwa:/usr/share/nginx/html:ro
+    networks:
+      - gatos_net
+
+networks:
+  gatos_net:
+    driver: bridge
 
 volumes:
   pg_gatos_data:
